@@ -3,25 +3,27 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🌉 جسر المترجم المصري</title>
+<title>🌉 جسر المترجم v2</title>
 <style>
   body { background:#0f0f0f; color:#e5e5e5; font-family:sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; text-align:center; padding:20px; }
   .box { background:#1a1a1a; border:1px solid #333; border-radius:16px; padding:24px; max-width:360px; width:100%; }
   .dot { display:inline-block; width:10px; height:10px; background:#22c55e; border-radius:50%; margin-left:6px; }
   button { margin-top:16px; width:100%; padding:12px; border:none; border-radius:12px; background:#0a84ff; color:#fff; font-weight:bold; font-size:14px; cursor:pointer; }
   button.on { background:#168241; }
+  #cnt { margin-top:10px; font-size:12px; color:#888; }
 </style>
 </head>
 <body>
   <div class="box">
-    <h3><span class="dot"></span>جسر المترجم شغال</h3>
-    <p id="st" style="color:#aaa;font-size:14px;">دوس على الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وبعدها ارجع للموقع 🚀</p>
+    <h3><span class="dot"></span>جسر المترجم المتوازي v2</h3>
+    <p id="st" style="color:#aaa;font-size:14px;">دوس على الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع 🚀</p>
     <button id="wakeBtn" onclick="keepAwake()">⚡ تفعيل التشغيل في الخلفية (مهم)</button>
+    <div id="cnt">جاهز لاستقبال الطلبات...</div>
   </div>
 
 <script>
-const MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'];
-let kIdx = 0, mIdx = 0, audioCtx = null;
+let audioCtx = null;
+let activeReqs = 0;
 
 function keepAwake() {
   try {
@@ -30,7 +32,7 @@ function keepAwake() {
       audioCtx = new AC();
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
-      gain.gain.value = 0.00001; // صوت صامت تماماً
+      gain.gain.value = 0.00001;
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start();
@@ -39,47 +41,51 @@ function keepAwake() {
     const b = document.getElementById('wakeBtn');
     b.textContent = '✅ شغال في الخلفية — ارجع للموقع دلوقتي';
     b.className = 'on';
-  } catch (e) {}
-}
-
-async function callGemini(apiKeys, systemPrompt, promptText, isJson) {
-  const body = {
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ parts: [{ text: promptText }] }],
-    generationConfig: {
-      temperature: 0.35,
-      ...(isJson ? { responseMimeType: 'application/json' } : {})
-    }
-  };
-
-  const maxTries = apiKeys.length * MODELS.length;
-  for (let i = 0; i < maxTries; i++) {
-    const key = apiKeys[kIdx % apiKeys.length];
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODELS[mIdx]}:generateContent?key=${key}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    if (res.status === 503 || res.status === 404) { mIdx = (mIdx + 1) % MODELS.length; continue; }
-    if (res.status === 429 || res.status === 403) { kIdx = (kIdx + 1) % apiKeys.length; continue; }
-    if (!res.ok) throw new Error('HTTP_' + res.status);
-    const data = await res.json();
-    return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  }
-  throw new Error('RATE_LIMIT');
+  } catch (_) {}
 }
 
 window.addEventListener('message', async (e) => {
   const d = e.data;
-  if (!d || d.type !== 'EG_TR_REQ') return;
-  document.getElementById('st').textContent = '⏳ بيترجم دفعة جديدة...';
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'EG_BRIDGE_PING') {
+    e.source.postMessage({ type: 'EG_BRIDGE_READY' }, e.origin || '*');
+    return;
+  }
+  if (d.type !== 'EG_TR_REQ') return;
+
+  activeReqs++;
+  document.getElementById('cnt').textContent = `⚡ شغال حالياً على ${activeReqs} طلبات في نفس الوقت...`;
+
   try {
-    const result = await callGemini(d.apiKeys, d.systemPrompt, d.promptText, d.isJson);
-    e.source.postMessage({ type: 'EG_TR_RES', id: d.id, ok: true, result }, '*');
-    document.getElementById('st').textContent = '✅ شغال في الخلفية وبيرجع الترجمة أوتوماتيك 🇪🇬';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${d.model}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': d.apiKey
+      },
+      body: JSON.stringify(d.body)
+    });
+    const text = await res.text();
+    e.source.postMessage({
+      type: 'EG_TR_RES',
+      id: d.id,
+      ok: true,
+      status: res.status,
+      text
+    }, e.origin || '*');
   } catch (err) {
-    e.source.postMessage({ type: 'EG_TR_RES', id: d.id, ok: false, error: err.message }, '*');
+    e.source.postMessage({
+      type: 'EG_TR_RES',
+      id: d.id,
+      ok: false,
+      error: err.message || 'BRIDGE_NET_ERR'
+    }, e.origin || '*');
+  } finally {
+    activeReqs = Math.max(0, activeReqs - 1);
+    document.getElementById('cnt').textContent = activeReqs > 0
+      ? `⚡ شغال حالياً على ${activeReqs} طلبات في نفس الوقت...`
+      : '✅ تم الإرسال! ارجع للموقع واقرأ براحتك 🇪🇬';
   }
 });
 
