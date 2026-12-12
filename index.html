@@ -91,6 +91,7 @@
     doneEl.textContent = `منجز: ${totalDone}`;
   }
 
+  // جسر واحد بس في المتصفح: أي تاب جسر جديد يقفل القديم ويبلغ الصفحة القديمة فوراً
   let bc = null;
   if (!isIframe && typeof BroadcastChannel !== 'undefined') {
     try {
