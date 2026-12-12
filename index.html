@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🌉 جسر المترجم v3.1</title>
+<title>🌉 جسر المترجم v3.2</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -38,7 +38,7 @@
 </head>
 <body>
   <div class="box">
-    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3.1</h3>
+    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3.2</h3>
     <p id="st">المس أي مكان في الشاشة أو الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع 🚀</p>
     <button id="wakeBtn" type="button">⚡ تفعيل التشغيل في الخلفية</button>
     <div class="stats">
@@ -79,9 +79,9 @@
     if (isIframe) return;
     if (retired) {
       dotEl.className = 'dot off';
-      stEl.textContent = 'تم فتح تاب جسر أحدث — يمكنك إغلاق التبويب ده.';
+      stEl.textContent = 'تم استبدال التبويب بتبويب جسر أحدث — يمكنك إغلاقه لو متقفلش تلقائياً.';
       wakeBtn.style.display = 'none';
-      cntEl.textContent = 'متوقف (استُبدل بتاب أحدث)';
+      cntEl.textContent = 'متوقف';
       return;
     }
     dotEl.className = activeReqs > 0 ? 'dot busy' : 'dot';
@@ -91,7 +91,6 @@
     doneEl.textContent = `منجز: ${totalDone}`;
   }
 
-  // منع تراكم تابات الجسر المكررة: التاب الجديد يقفل التاب القديم أوتوماتيك
   let bc = null;
   if (!isIframe && typeof BroadcastChannel !== 'undefined') {
     try {
@@ -100,6 +99,9 @@
         const msg = ev.data;
         if (!msg || msg.type !== 'NEW_POPUP_BRIDGE' || msg.tabId === TAB_ID) return;
         retired = true;
+        if (lastClientSource) {
+          try { lastClientSource.postMessage({ type: 'EG_BRIDGE_CLOSED' }, safeOrigin(lastClientOrigin)); } catch (_) {}
+        }
         for (const c of controllers.values()) {
           try { c.abort(); } catch (_) {}
         }
@@ -168,7 +170,6 @@
   }
 
   if (!isIframe) {
-    // محاولة تفعيل تلقائي بدون ضغطة، وإلا أي لمسة في أي مكان في الشاشة تفعّله فوراً
     tryKeepAwake(true);
     const onFirstTouch = () => tryKeepAwake(false);
     wakeBtn.addEventListener('click', onFirstTouch);
@@ -182,6 +183,11 @@
         requestWakeLock();
       }
     });
+    window.addEventListener('pagehide', () => {
+      if (lastClientSource) {
+        try { lastClientSource.postMessage({ type: 'EG_BRIDGE_CLOSED' }, safeOrigin(lastClientOrigin)); } catch (_) {}
+      }
+    });
   }
 
   function notifyReady(target, origin) {
@@ -189,7 +195,7 @@
     try {
       target.postMessage({
         type: 'EG_BRIDGE_READY',
-        version: 3.1,
+        version: 3.2,
         mode: isIframe ? 'iframe' : 'popup',
         awake: isAwake || isIframe
       }, safeOrigin(origin));
@@ -244,6 +250,11 @@
     const targetOrigin = safeOrigin(origin);
     const id = d.id;
 
+    if (retired) {
+      source.postMessage({ type: 'EG_BRIDGE_CLOSED' }, targetOrigin);
+      source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'BRIDGE_RETIRED' }, targetOrigin);
+      return;
+    }
     if (!d.model || !MODEL_RE.test(String(d.model))) {
       source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'INVALID_MODEL' }, targetOrigin);
       return;
@@ -358,6 +369,11 @@
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || typeof d !== 'object' || !e.source) return;
+
+    if (retired) {
+      try { e.source.postMessage({ type: 'EG_BRIDGE_CLOSED' }, safeOrigin(e.origin)); } catch (_) {}
+      return;
+    }
 
     lastClientSource = e.source;
     lastClientOrigin = e.origin || '*';
