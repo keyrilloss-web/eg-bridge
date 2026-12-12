@@ -3,95 +3,298 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🌉 جسر المترجم v2</title>
+<title>🌉 جسر المترجم v3</title>
 <style>
-  body { background:#0f0f0f; color:#e5e5e5; font-family:sans-serif; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; text-align:center; padding:20px; }
-  .box { background:#1a1a1a; border:1px solid #333; border-radius:16px; padding:24px; max-width:360px; width:100%; }
-  .dot { display:inline-block; width:10px; height:10px; background:#22c55e; border-radius:50%; margin-left:6px; }
-  button { margin-top:16px; width:100%; padding:12px; border:none; border-radius:12px; background:#0a84ff; color:#fff; font-weight:bold; font-size:14px; cursor:pointer; }
-  button.on { background:#168241; }
-  #cnt { margin-top:10px; font-size:12px; color:#888; }
+  * { box-sizing: border-box; }
+  body {
+    background: #0d0d0f; color: #e8e8ea; font-family: sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    min-height: 100vh; margin: 0; text-align: center; padding: 20px;
+  }
+  .box {
+    background: #17171b; border: 1px solid #2d2d35; border-radius: 18px;
+    padding: 24px; max-width: 380px; width: 100%;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .dot {
+    display: inline-block; width: 10px; height: 10px; background: #22c55e;
+    border-radius: 50%; margin-left: 8px; vertical-align: middle;
+  }
+  .dot.busy { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+  h3 { margin: 0 0 10px; font-size: 17px; }
+  p { color: #a1a1aa; font-size: 13px; line-height: 1.6; margin: 0; }
+  button {
+    margin-top: 16px; width: 100%; padding: 13px; border: none;
+    border-radius: 12px; background: #0a84ff; color: #fff;
+    font-weight: bold; font-size: 14px; cursor: pointer;
+  }
+  button.on { background: #15803d; }
+  .stats {
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid #26262e;
+    font-size: 12px; color: #9ca3af; display: flex; justify-content: space-between;
+  }
 </style>
 </head>
 <body>
   <div class="box">
-    <h3><span class="dot"></span>جسر المترجم المتوازي v2</h3>
-    <p id="st" style="color:#aaa;font-size:14px;">دوس على الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع 🚀</p>
-    <button id="wakeBtn" onclick="keepAwake()">⚡ تفعيل التشغيل في الخلفية (مهم)</button>
-    <div id="cnt">جاهز لاستقبال الطلبات...</div>
+    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3</h3>
+    <p id="st">دوس على الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع فوراً 🚀</p>
+    <button id="wakeBtn" type="button">⚡ تفعيل التشغيل في الخلفية (مهم)</button>
+    <div class="stats">
+      <span id="cnt">جاهز للاستقبال...</span>
+      <span id="doneCnt">منجز: 0</span>
+    </div>
   </div>
 
 <script>
-let audioCtx = null;
-let activeReqs = 0;
+(() => {
+  'use strict';
 
-function keepAwake() {
-  try {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      gain.gain.value = 0.00001;
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
+  const MODEL_RE = /^[a-zA-Z0-9._-]{3,80}$/;
+  const isIframe = window.parent && window.parent !== window;
+  const controllers = new Map();
+
+  let audioCtx = null;
+  let wakeLock = null;
+  let isAwake = false;
+  let activeReqs = 0;
+  let totalDone = 0;
+
+  const dotEl = document.getElementById('dot');
+  const cntEl = document.getElementById('cnt');
+  const doneEl = document.getElementById('doneCnt');
+  const wakeBtn = document.getElementById('wakeBtn');
+
+  function safeOrigin(origin) {
+    return (origin && origin !== 'null') ? origin : '*';
+  }
+
+  function updateUI() {
+    if (isIframe) return;
+    dotEl.className = activeReqs > 0 ? 'dot busy' : 'dot';
+    cntEl.textContent = activeReqs > 0
+      ? `⚡ شغال على ${activeReqs} خطوط بالتوازي...`
+      : '✅ جاهز — ارجع للموقع واقرأ براحتك 🇪🇬';
+    doneEl.textContent = `منجز: ${totalDone}`;
+  }
+
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+        wakeLock = await navigator.wakeLock.request('screen');
+      }
+    } catch (_) {}
+  }
+
+  function keepAwake() {
+    try {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          audioCtx = new AC();
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.frequency.value = 40;
+          gain.gain.value = 0.00001;
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start();
+          audioCtx.onstatechange = () => {
+            if (isAwake && audioCtx && audioCtx.state === 'suspended') {
+              audioCtx.resume().catch(() => {});
+            }
+          };
+        }
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      isAwake = true;
+      requestWakeLock();
+      wakeBtn.textContent = '✅ شغال في الخلفية — ارجع للموقع دلوقتي';
+      wakeBtn.className = 'on';
+      notifyReady(window.opener || null, '*');
+    } catch (_) {}
+  }
+
+  wakeBtn.addEventListener('click', keepAwake);
+  document.addEventListener('visibilitychange', () => {
+    if (isAwake && audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
     }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const b = document.getElementById('wakeBtn');
-    b.textContent = '✅ شغال في الخلفية — ارجع للموقع دلوقتي';
-    b.className = 'on';
-  } catch (_) {}
-}
+    if (isAwake && document.visibilityState === 'visible') {
+      requestWakeLock();
+    }
+  });
 
-window.addEventListener('message', async (e) => {
-  const d = e.data;
-  if (!d || typeof d !== 'object') return;
-  if (d.type === 'EG_BRIDGE_PING') {
-    e.source.postMessage({ type: 'EG_BRIDGE_READY' }, e.origin || '*');
-    return;
+  function notifyReady(target, origin) {
+    if (!target) return;
+    try {
+      target.postMessage({
+        type: 'EG_BRIDGE_READY',
+        version: 3,
+        mode: isIframe ? 'iframe' : 'popup',
+        awake: isAwake || isIframe
+      }, safeOrigin(origin));
+    } catch (_) {}
   }
-  if (d.type !== 'EG_TR_REQ') return;
 
-  activeReqs++;
-  document.getElementById('cnt').textContent = `⚡ شغال حالياً على ${activeReqs} طلبات في نفس الوقت...`;
-
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${d.model}:generateContent`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': d.apiKey
-      },
-      body: JSON.stringify(d.body)
-    });
-    const text = await res.text();
-    e.source.postMessage({
-      type: 'EG_TR_RES',
-      id: d.id,
-      ok: true,
-      status: res.status,
-      text
-    }, e.origin || '*');
-  } catch (err) {
-    e.source.postMessage({
-      type: 'EG_TR_RES',
-      id: d.id,
-      ok: false,
-      error: err.message || 'BRIDGE_NET_ERR'
-    }, e.origin || '*');
-  } finally {
-    activeReqs = Math.max(0, activeReqs - 1);
-    document.getElementById('cnt').textContent = activeReqs > 0
-      ? `⚡ شغال حالياً على ${activeReqs} طلبات في نفس الوقت...`
-      : '✅ تم الإرسال! ارجع للموقع واقرأ براحتك 🇪🇬';
+  function extractDeltaText(jsonStr) {
+    try {
+      const obj = JSON.parse(jsonStr);
+      const parts = obj?.candidates?.[0]?.content?.parts || [];
+      return parts
+        .filter(p => !p.thought && typeof p.text === 'string')
+        .map(p => p.text)
+        .join('');
+    } catch (_) {
+      return '';
+    }
   }
-});
 
-if (window.opener) {
-  window.opener.postMessage({ type: 'EG_BRIDGE_READY' }, '*');
-}
+  async function handleRequest(source, origin, d) {
+    const targetOrigin = safeOrigin(origin);
+    const id = d.id;
+
+    if (!d.model || !MODEL_RE.test(String(d.model))) {
+      source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'INVALID_MODEL' }, targetOrigin);
+      return;
+    }
+    if (!d.apiKey || typeof d.apiKey !== 'string') {
+      source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'INVALID_KEY' }, targetOrigin);
+      return;
+    }
+
+    const wantStream = Boolean(d.stream);
+    const timeoutMs = Math.min(Math.max(Number(d.timeoutMs) || 25000, 6000), 60000);
+    const ctrl = new AbortController();
+    controllers.set(id, ctrl);
+
+    let timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const resetInactivityTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    };
+
+    activeReqs++;
+    updateUI();
+
+    try {
+      const action = wantStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${d.model}:${action}`;
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': d.apiKey
+        },
+        body: JSON.stringify(d.body),
+        signal: ctrl.signal
+      });
+
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+
+      if (!wantStream || !res.ok || !res.body || !ct.includes('event-stream')) {
+        const text = await res.text();
+        source.postMessage({
+          type: 'EG_TR_RES',
+          id,
+          ok: true,
+          status: res.status,
+          text
+        }, targetOrigin);
+        totalDone++;
+        return;
+      }
+
+      // بث مباشر SSE: نبعت كل قطعة فور وصولها لصفحة الموقع
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let sseBuf = '';
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          resetInactivityTimer();
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split('\n');
+          sseBuf = lines.pop() || '';
+
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].replace(/\r$/, '');
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            const delta = extractDeltaText(payload);
+            if (delta) {
+              source.postMessage({ type: 'EG_TR_CHUNK', id, text: delta }, targetOrigin);
+            }
+          }
+        }
+
+        sseBuf += decoder.decode();
+        const tail = sseBuf.trim();
+        if (tail.startsWith('data:')) {
+          const payload = tail.slice(5).trim();
+          if (payload && payload !== '[DONE]') {
+            const delta = extractDeltaText(payload);
+            if (delta) {
+              source.postMessage({ type: 'EG_TR_CHUNK', id, text: delta }, targetOrigin);
+            }
+          }
+        }
+      } finally {
+        try { reader.releaseLock(); } catch (_) {}
+      }
+
+      source.postMessage({ type: 'EG_TR_DONE', id, status: res.status }, targetOrigin);
+      totalDone++;
+    } catch (err) {
+      const isAbort = err && err.name === 'AbortError';
+      source.postMessage({
+        type: 'EG_TR_RES',
+        id,
+        ok: false,
+        aborted: isAbort,
+        error: isAbort ? 'ABORTED' : (err && err.message ? err.message : 'BRIDGE_NET_ERR')
+      }, targetOrigin);
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(id);
+      activeReqs = Math.max(0, activeReqs - 1);
+      updateUI();
+    }
+  }
+
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || typeof d !== 'object' || !e.source) return;
+
+    if (d.type === 'EG_BRIDGE_PING') {
+      notifyReady(e.source, e.origin);
+      return;
+    }
+
+    if (d.type === 'EG_TR_ABORT') {
+      const ctrl = controllers.get(d.id);
+      if (ctrl) {
+        ctrl.abort();
+        controllers.delete(d.id);
+      }
+      return;
+    }
+
+    if (d.type === 'EG_TR_REQ') {
+      handleRequest(e.source, e.origin, d);
+    }
+  });
+
+  // إبلاغ الصفحة الأم فوراً سواء كنا Iframe مخفي أو Popup
+  const initialTarget = window.opener || (isIframe ? window.parent : null);
+  notifyReady(initialTarget, '*');
+})();
 </script>
 </body>
 </html>
