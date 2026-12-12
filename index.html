@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🌉 جسر المترجم v3.2</title>
+<title>🌉 جسر المترجم v3.3</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -38,7 +38,7 @@
 </head>
 <body>
   <div class="box">
-    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3.2</h3>
+    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3.3</h3>
     <p id="st">المس أي مكان في الشاشة أو الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع 🚀</p>
     <button id="wakeBtn" type="button">⚡ تفعيل التشغيل في الخلفية</button>
     <div class="stats">
@@ -51,7 +51,8 @@
 (() => {
   'use strict';
 
-  const MODEL_RE = /^[a-zA-Z0-9._-]{3,80}$/;
+  const GEMINI_MODEL_RE = /^[a-zA-Z0-9._-]{3,80}$/;
+  const GROQ_MODEL_RE = /^(?!.*\.\.)[a-zA-Z0-9._-]{2,40}(?:\/[a-zA-Z0-9._-]{2,60})?$/;
   const isIframe = window.parent && window.parent !== window;
   const TAB_ID = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   const controllers = new Map();
@@ -75,6 +76,48 @@
     return (origin && origin !== 'null') ? origin : '*';
   }
 
+  function resolveProvider(raw) {
+    return raw === 'groq' ? 'groq' : 'gemini';
+  }
+
+  function isValidModel(provider, model) {
+    const s = String(model || '');
+    return provider === 'groq' ? GROQ_MODEL_RE.test(s) : GEMINI_MODEL_RE.test(s);
+  }
+
+  function parseDurationMs(raw) {
+    if (raw == null) return 0;
+    const s = String(raw).trim();
+    if (!s) return 0;
+    if (/^\d+(?:\.\d+)?$/.test(s)) return Math.ceil(parseFloat(s) * 1000);
+    let ms = 0;
+    let matched = false;
+    const re = /(\d+(?:\.\d+)?)\s*(ms|h|m|s)/gi;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      matched = true;
+      const num = parseFloat(m[1]);
+      const unit = m[2].toLowerCase();
+      if (unit === 'ms') ms += num;
+      else if (unit === 's') ms += num * 1000;
+      else if (unit === 'm') ms += num * 60000;
+      else if (unit === 'h') ms += num * 3600000;
+    }
+    if (matched) return Math.ceil(ms);
+    const dt = Date.parse(s);
+    if (!Number.isNaN(dt)) return Math.max(0, dt - Date.now());
+    return 0;
+  }
+
+  function extractRetryAfterMs(res) {
+    const ra = parseDurationMs(res.headers.get('retry-after'));
+    if (ra > 0) return ra;
+    const rt = parseDurationMs(res.headers.get('x-ratelimit-reset-tokens'));
+    const rr = parseDurationMs(res.headers.get('x-ratelimit-reset-requests'));
+    if (rt > 0 && rr > 0) return Math.min(rt, rr);
+    return rt || rr || 0;
+  }
+
   function updateUI() {
     if (isIframe) return;
     if (retired) {
@@ -87,11 +130,10 @@
     dotEl.className = activeReqs > 0 ? 'dot busy' : 'dot';
     cntEl.textContent = activeReqs > 0
       ? `⚡ شغال على ${activeReqs} خطوط بالتوازي...`
-      : '✅ جاهز — ارجع للموقع واقرأ براحتك 🇪🇬';
+      : '✅ جاهز (Google + Groq) — ارجع للموقع واقرأ براحتك 🇪🇬';
     doneEl.textContent = `منجز: ${totalDone}`;
   }
 
-  // جسر واحد بس في المتصفح: أي تاب جسر جديد يقفل القديم ويبلغ الصفحة القديمة فوراً
   let bc = null;
   if (!isIframe && typeof BroadcastChannel !== 'undefined') {
     try {
@@ -196,16 +238,21 @@
     try {
       target.postMessage({
         type: 'EG_BRIDGE_READY',
-        version: 3.2,
+        version: 3.3,
+        providers: ['gemini', 'groq'],
         mode: isIframe ? 'iframe' : 'popup',
         awake: isAwake || isIframe
       }, safeOrigin(origin));
     } catch (_) {}
   }
 
-  function extractDeltaText(jsonStr) {
+  function extractDeltaText(provider, jsonStr) {
     try {
       const obj = JSON.parse(jsonStr);
+      if (provider === 'groq') {
+        const delta = obj?.choices?.[0]?.delta;
+        return (delta && typeof delta.content === 'string') ? delta.content : '';
+      }
       const parts = obj?.candidates?.[0]?.content?.parts || [];
       return parts
         .filter(p => !p.thought && typeof p.text === 'string')
@@ -219,6 +266,7 @@
   async function handleListModels(source, origin, d) {
     const targetOrigin = safeOrigin(origin);
     const id = d.id;
+    const provider = resolveProvider(d.provider);
     if (!d.apiKey || typeof d.apiKey !== 'string') {
       source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'INVALID_KEY' }, targetOrigin);
       return;
@@ -227,11 +275,14 @@
     controllers.set(id, ctrl);
     const timer = setTimeout(() => ctrl.abort(), 14000);
     try {
-      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
-        method: 'GET',
-        headers: { 'x-goog-api-key': d.apiKey },
-        signal: ctrl.signal
-      });
+      const url = provider === 'groq'
+        ? 'https://api.groq.com/openai/v1/models'
+        : 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100';
+      const headers = provider === 'groq'
+        ? { 'Authorization': 'Bearer ' + d.apiKey }
+        : { 'x-goog-api-key': d.apiKey };
+
+      const res = await fetch(url, { method: 'GET', headers, signal: ctrl.signal });
       const text = await res.text();
       source.postMessage({ type: 'EG_TR_RES', id, ok: true, status: res.status, text }, targetOrigin);
     } catch (err) {
@@ -250,13 +301,14 @@
   async function handleRequest(source, origin, d) {
     const targetOrigin = safeOrigin(origin);
     const id = d.id;
+    const provider = resolveProvider(d.provider);
 
     if (retired) {
       source.postMessage({ type: 'EG_BRIDGE_CLOSED' }, targetOrigin);
       source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'BRIDGE_RETIRED' }, targetOrigin);
       return;
     }
-    if (!d.model || !MODEL_RE.test(String(d.model))) {
+    if (!d.model || !isValidModel(provider, d.model)) {
       source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'INVALID_MODEL' }, targetOrigin);
       return;
     }
@@ -280,20 +332,33 @@
     updateUI();
 
     try {
-      const action = wantStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${d.model}:${action}`;
+      let url;
+      let headers;
+
+      if (provider === 'groq') {
+        url = 'https://api.groq.com/openai/v1/chat/completions';
+        headers = {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + d.apiKey
+        };
+      } else {
+        const action = wantStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+        url = `https://generativelanguage.googleapis.com/v1beta/models/${d.model}:${action}`;
+        headers = {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': d.apiKey
+        };
+      }
 
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': d.apiKey
-        },
+        headers,
         body: JSON.stringify(d.body),
         signal: ctrl.signal
       });
 
       const ct = (res.headers.get('content-type') || '').toLowerCase();
+      const retryAfterMs = res.status === 429 ? extractRetryAfterMs(res) : 0;
 
       if (!wantStream || !res.ok || !res.body || !ct.includes('event-stream')) {
         const text = await res.text();
@@ -302,9 +367,10 @@
           id,
           ok: true,
           status: res.status,
-          text
+          text,
+          retryAfterMs
         }, targetOrigin);
-        totalDone++;
+        if (res.ok) totalDone++;
         return;
       }
 
@@ -326,7 +392,7 @@
             if (!line.startsWith('data:')) continue;
             const payload = line.slice(5).trim();
             if (!payload || payload === '[DONE]') continue;
-            const delta = extractDeltaText(payload);
+            const delta = extractDeltaText(provider, payload);
             if (delta) {
               source.postMessage({ type: 'EG_TR_CHUNK', id, text: delta }, targetOrigin);
             }
@@ -338,7 +404,7 @@
         if (tail.startsWith('data:')) {
           const payload = tail.slice(5).trim();
           if (payload && payload !== '[DONE]') {
-            const delta = extractDeltaText(payload);
+            const delta = extractDeltaText(provider, payload);
             if (delta) {
               source.postMessage({ type: 'EG_TR_CHUNK', id, text: delta }, targetOrigin);
             }
