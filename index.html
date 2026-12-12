@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🌉 جسر المترجم v3</title>
+<title>🌉 جسر المترجم v3.1</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -21,10 +21,11 @@
     border-radius: 50%; margin-left: 8px; vertical-align: middle;
   }
   .dot.busy { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+  .dot.off { background: #ef4444; }
   h3 { margin: 0 0 10px; font-size: 17px; }
   p { color: #a1a1aa; font-size: 13px; line-height: 1.6; margin: 0; }
   button {
-    margin-top: 16px; width: 100%; padding: 13px; border: none;
+    margin-top: 14px; width: 100%; padding: 13px; border: none;
     border-radius: 12px; background: #0a84ff; color: #fff;
     font-weight: bold; font-size: 14px; cursor: pointer;
   }
@@ -37,9 +38,9 @@
 </head>
 <body>
   <div class="box">
-    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3</h3>
-    <p id="st">دوس على الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع فوراً 🚀</p>
-    <button id="wakeBtn" type="button">⚡ تفعيل التشغيل في الخلفية (مهم)</button>
+    <h3><span id="dot" class="dot"></span>جسر المترجم المباشر v3.1</h3>
+    <p id="st">المس أي مكان في الشاشة أو الزرار اللي تحت مرة واحدة عشان سول ميجمّدش التبويب، وارجع للموقع 🚀</p>
+    <button id="wakeBtn" type="button">⚡ تفعيل التشغيل في الخلفية</button>
     <div class="stats">
       <span id="cnt">جاهز للاستقبال...</span>
       <span id="doneCnt">منجز: 0</span>
@@ -52,15 +53,20 @@
 
   const MODEL_RE = /^[a-zA-Z0-9._-]{3,80}$/;
   const isIframe = window.parent && window.parent !== window;
+  const TAB_ID = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   const controllers = new Map();
 
   let audioCtx = null;
   let wakeLock = null;
   let isAwake = false;
+  let retired = false;
   let activeReqs = 0;
   let totalDone = 0;
+  let lastClientSource = window.opener || (isIframe ? window.parent : null);
+  let lastClientOrigin = '*';
 
   const dotEl = document.getElementById('dot');
+  const stEl = document.getElementById('st');
   const cntEl = document.getElementById('cnt');
   const doneEl = document.getElementById('doneCnt');
   const wakeBtn = document.getElementById('wakeBtn');
@@ -71,11 +77,41 @@
 
   function updateUI() {
     if (isIframe) return;
+    if (retired) {
+      dotEl.className = 'dot off';
+      stEl.textContent = 'تم فتح تاب جسر أحدث — يمكنك إغلاق التبويب ده.';
+      wakeBtn.style.display = 'none';
+      cntEl.textContent = 'متوقف (استُبدل بتاب أحدث)';
+      return;
+    }
     dotEl.className = activeReqs > 0 ? 'dot busy' : 'dot';
     cntEl.textContent = activeReqs > 0
       ? `⚡ شغال على ${activeReqs} خطوط بالتوازي...`
       : '✅ جاهز — ارجع للموقع واقرأ براحتك 🇪🇬';
     doneEl.textContent = `منجز: ${totalDone}`;
+  }
+
+  // منع تراكم تابات الجسر المكررة: التاب الجديد يقفل التاب القديم أوتوماتيك
+  let bc = null;
+  if (!isIframe && typeof BroadcastChannel !== 'undefined') {
+    try {
+      bc = new BroadcastChannel('eg_bridge_v3');
+      bc.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.type !== 'NEW_POPUP_BRIDGE' || msg.tabId === TAB_ID) return;
+        retired = true;
+        for (const c of controllers.values()) {
+          try { c.abort(); } catch (_) {}
+        }
+        controllers.clear();
+        try { if (audioCtx) audioCtx.close(); } catch (_) {}
+        audioCtx = null;
+        isAwake = false;
+        updateUI();
+        try { window.close(); } catch (_) {}
+      };
+      bc.postMessage({ type: 'NEW_POPUP_BRIDGE', tabId: TAB_ID });
+    } catch (_) {}
   }
 
   async function requestWakeLock() {
@@ -86,7 +122,14 @@
     } catch (_) {}
   }
 
-  function keepAwake() {
+  function markAwakeUI() {
+    if (isIframe) return;
+    wakeBtn.textContent = '✅ شغال في الخلفية — ارجع للموقع دلوقتي';
+    wakeBtn.className = 'on';
+  }
+
+  function tryKeepAwake(isAuto) {
+    if (isIframe || retired) return;
     try {
       if (!audioCtx) {
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -100,39 +143,53 @@
           gain.connect(audioCtx.destination);
           osc.start();
           audioCtx.onstatechange = () => {
-            if (isAwake && audioCtx && audioCtx.state === 'suspended') {
+            if (isAwake && !retired && audioCtx && audioCtx.state === 'suspended') {
               audioCtx.resume().catch(() => {});
             }
           };
         }
       }
       if (audioCtx && audioCtx.state === 'suspended') {
-        audioCtx.resume().catch(() => {});
+        audioCtx.resume().then(() => {
+          if (audioCtx && audioCtx.state === 'running') {
+            isAwake = true;
+            markAwakeUI();
+            notifyReady(lastClientSource, lastClientOrigin);
+          }
+        }).catch(() => {});
       }
-      isAwake = true;
-      requestWakeLock();
-      wakeBtn.textContent = '✅ شغال في الخلفية — ارجع للموقع دلوقتي';
-      wakeBtn.className = 'on';
-      notifyReady(window.opener || null, '*');
+      if (!isAuto || (audioCtx && audioCtx.state === 'running')) {
+        isAwake = true;
+        requestWakeLock();
+        markAwakeUI();
+        notifyReady(lastClientSource, lastClientOrigin);
+      }
     } catch (_) {}
   }
 
-  wakeBtn.addEventListener('click', keepAwake);
-  document.addEventListener('visibilitychange', () => {
-    if (isAwake && audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-    if (isAwake && document.visibilityState === 'visible') {
-      requestWakeLock();
-    }
-  });
+  if (!isIframe) {
+    // محاولة تفعيل تلقائي بدون ضغطة، وإلا أي لمسة في أي مكان في الشاشة تفعّله فوراً
+    tryKeepAwake(true);
+    const onFirstTouch = () => tryKeepAwake(false);
+    wakeBtn.addEventListener('click', onFirstTouch);
+    document.addEventListener('pointerdown', onFirstTouch, { passive: true });
+    document.addEventListener('touchstart', onFirstTouch, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (isAwake && !retired && audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      if (isAwake && !retired && document.visibilityState === 'visible') {
+        requestWakeLock();
+      }
+    });
+  }
 
   function notifyReady(target, origin) {
-    if (!target) return;
+    if (!target || retired) return;
     try {
       target.postMessage({
         type: 'EG_BRIDGE_READY',
-        version: 3,
+        version: 3.1,
         mode: isIframe ? 'iframe' : 'popup',
         awake: isAwake || isIframe
       }, safeOrigin(origin));
@@ -152,6 +209,37 @@
     }
   }
 
+  async function handleListModels(source, origin, d) {
+    const targetOrigin = safeOrigin(origin);
+    const id = d.id;
+    if (!d.apiKey || typeof d.apiKey !== 'string') {
+      source.postMessage({ type: 'EG_TR_RES', id, ok: false, error: 'INVALID_KEY' }, targetOrigin);
+      return;
+    }
+    const ctrl = new AbortController();
+    controllers.set(id, ctrl);
+    const timer = setTimeout(() => ctrl.abort(), 14000);
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
+        method: 'GET',
+        headers: { 'x-goog-api-key': d.apiKey },
+        signal: ctrl.signal
+      });
+      const text = await res.text();
+      source.postMessage({ type: 'EG_TR_RES', id, ok: true, status: res.status, text }, targetOrigin);
+    } catch (err) {
+      source.postMessage({
+        type: 'EG_TR_RES',
+        id,
+        ok: false,
+        error: err && err.message ? err.message : 'LIST_ERR'
+      }, targetOrigin);
+    } finally {
+      clearTimeout(timer);
+      controllers.delete(id);
+    }
+  }
+
   async function handleRequest(source, origin, d) {
     const targetOrigin = safeOrigin(origin);
     const id = d.id;
@@ -166,7 +254,7 @@
     }
 
     const wantStream = Boolean(d.stream);
-    const timeoutMs = Math.min(Math.max(Number(d.timeoutMs) || 25000, 6000), 60000);
+    const timeoutMs = Math.min(Math.max(Number(d.timeoutMs) || 26000, 6000), 60000);
     const ctrl = new AbortController();
     controllers.set(id, ctrl);
 
@@ -208,7 +296,6 @@
         return;
       }
 
-      // بث مباشر SSE: نبعت كل قطعة فور وصولها لصفحة الموقع
       const reader = res.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let sseBuf = '';
@@ -272,6 +359,9 @@
     const d = e.data;
     if (!d || typeof d !== 'object' || !e.source) return;
 
+    lastClientSource = e.source;
+    lastClientOrigin = e.origin || '*';
+
     if (d.type === 'EG_BRIDGE_PING') {
       notifyReady(e.source, e.origin);
       return;
@@ -286,14 +376,17 @@
       return;
     }
 
+    if (d.type === 'EG_TR_LIST_MODELS') {
+      handleListModels(e.source, e.origin, d);
+      return;
+    }
+
     if (d.type === 'EG_TR_REQ') {
       handleRequest(e.source, e.origin, d);
     }
   });
 
-  // إبلاغ الصفحة الأم فوراً سواء كنا Iframe مخفي أو Popup
-  const initialTarget = window.opener || (isIframe ? window.parent : null);
-  notifyReady(initialTarget, '*');
+  notifyReady(lastClientSource, '*');
 })();
 </script>
 </body>
